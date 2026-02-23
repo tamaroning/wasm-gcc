@@ -420,14 +420,43 @@ wasm_legitimate_address_p (machine_mode mode ATTRIBUTE_UNUSED, rtx x,
   return false;
 }
 
+/* Return the WAT local index for the (freg_index + 1)-th float parameter.
+   Params are in order in WAT (local 0, 1, ...), so the k-th float param
+   is at local index = its position in the param list.  */
+
+static int
+wasm_freg_to_local (tree fntype, unsigned int freg_index)
+{
+  tree arg_types = TYPE_ARG_TYPES (fntype);
+  unsigned int float_seen = 0;
+  int k = 0;
+  for (tree a = arg_types; a && TREE_VALUE (a) != void_type_node;
+       a = TREE_CHAIN (a), k++)
+    if (SCALAR_FLOAT_MODE_P (TYPE_MODE (TREE_VALUE (a))))
+      {
+	if (float_seen == freg_index)
+	  return k;
+	float_seen++;
+      }
+  /* Fallback: not a param (e.g. temp), use freg_index as local offset.  */
+  return freg_index;
+}
+
 /* Return the WAT local index for REGNO.  The frame pointer (WASM_FP) is
-   assigned to the first local after params (i.e. nparams).  */
+   assigned to the first local after params (i.e. nparams).  VREGs map
+   to the same index (param k at local k).  FREGs map to the local index
+   of the corresponding float param in param order.  */
 
 static int
 wasm_regno_to_local (unsigned int regno)
 {
-  if (regno == WASM_FP && current_function_decl)
-    return wasm_num_params (TREE_TYPE (current_function_decl));
+  if (!current_function_decl)
+    return regno;
+  tree fntype = TREE_TYPE (current_function_decl);
+  if (regno == WASM_FP)
+    return wasm_num_params (fntype);
+  if (regno >= WASM_FREG0 && regno <= WASM_FREG15)
+    return wasm_freg_to_local (fntype, regno - WASM_FREG0);
   /* TODO: WASM_AP (33) and WASM_SP (34) are not mapped; they are eliminable
      but if they appear in asm output the local index would be wrong.  */
   return regno;
