@@ -1,0 +1,88 @@
+# Copyright (C) 2025 Free Software Foundation, Inc.
+
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with GCC; see the file COPYING3.  If not see
+# <http://www.gnu.org/licenses/>.
+
+# GCC testsuite that uses the `dg.exp' driver.
+
+# Exit immediately if this isn't a WebAssembly target.
+if ![istarget wasm32-*-*] then {
+  return
+}
+
+# Load support procs.
+load_lib gcc-dg.exp
+
+# If a testcase doesn't have special options, use these.
+global DEFAULT_CFLAGS
+if ![info exists DEFAULT_CFLAGS] then {
+    set DEFAULT_CFLAGS " -ansi -pedantic-errors"
+}
+
+# Initialize `dg'.
+dg-init
+
+# Main loop: compile-only tests (all .c and .S).
+dg-runtest [lsort [glob -nocomplain $srcdir/$subdir/*.\[cS\]]] \
+	"" $DEFAULT_CFLAGS
+
+# Execution tests: compile to WAT, run with wasmtime --invoke FUNC ARGS, check output.
+# List of { source_basename function args expected_stdout }.
+set wasm_run_tests {
+    { "run-add-1" "add" "3 5" "8" }
+}
+foreach run_spec $wasm_run_tests {
+    set base [lindex $run_spec 0]
+    set func [lindex $run_spec 1]
+    set args [lindex $run_spec 2]
+    set expected [lindex $run_spec 3]
+    set src "$srcdir/$subdir/${base}.c"
+    if { ![file exists $src] } then { continue }
+    set asm "${base}.s"
+    set wat "${base}.wat"
+    # Compile C to assembly (WAT).
+    set comp_result [gcc_target_compile $src $asm "assembly" \
+			"additional_flags=$DEFAULT_CFLAGS"]
+    set comp_output [lindex $comp_result 0]
+    if [string match "*error*" $comp_output] then {
+	fail "$base.c execution test (compile failed)"
+	continue
+    }
+    if { ![file exists $asm] } then {
+	# Try .wat if driver wrote that.
+	if { [file exists $wat] } then { set asm $wat } else {
+	    fail "$base.c execution test (no assembly output)"
+	    continue
+	}
+    }
+    # Check wasmtime is available.
+    set wt_status [catch { exec wasmtime --version } wasmtime_check]
+    if { $wt_status != 0 } then {
+	unsupported "$base.c execution test (wasmtime not found)"
+	continue
+    }
+    # Run: wasmtime add.s --invoke add 3 5 (exec needs separate args, not one string)
+    set run_cmd "wasmtime $asm --invoke $func $args"
+    verbose "Running: $run_cmd" 2
+    catch { exec wasmtime $asm --invoke $func {*}[split $args] } run_output
+    set run_output [string trim $run_output]
+    if { [string first $expected $run_output] >= 0 } then {
+	pass "$base.c execution test (wasmtime --invoke $func $args)"
+    } else {
+	fail "$base.c execution test (wasmtime --invoke $func $args), got: $run_output"
+    }
+}
+
+# All done.
+dg-finish
