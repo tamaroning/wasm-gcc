@@ -77,7 +77,7 @@
    (local.set %0 (local.get %1))
    (local.set %0 (i32.const %1))
    (local.set %0 (i32.load %1))
-   (i32.store %1 (local.get %0))"
+   (i32.store %0 (local.get %1))"
   [(set_attr "type" "move,move,load,store")])
 
 (define_expand "movdi"
@@ -94,7 +94,7 @@
    (local.set %0 (local.get %1))
    (local.set %0 (i64.const %1))
    (local.set %0 (i64.load %1))
-   (i64.store %1 (local.get %0))"
+   (i64.store %0 (local.get %1))"
   [(set_attr "type" "move,move,load,store")])
 
 (define_expand "movsf"
@@ -111,7 +111,7 @@
    (local.set %0 (local.get %1))
    (local.set %0 (f32.const %1))
    (local.set %0 (f32.load %1))
-   (f32.store %1 (local.get %0))"
+   (f32.store %0 (local.get %1))"
   [(set_attr "type" "move,move,load,store")])
 
 (define_expand "movdf"
@@ -128,7 +128,7 @@
    (local.set %0 (local.get %1))
    (local.set %0 (f64.const %1))
    (local.set %0 (f64.load %1))
-   (f64.store %1 (local.get %0))"
+   (f64.store %0 (local.get %1))"
   [(set_attr "type" "move,move,load,store")])
 
 ;;;; Arithmetic (i32)

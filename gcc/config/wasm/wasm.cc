@@ -36,6 +36,7 @@
 #include "stor-layout.h"
 #include "calls.h"
 #include "function.h"
+#include "poly-int.h"
 #include "explow.h"
 #include "memmodel.h"
 #include "emit-rtl.h"
@@ -60,6 +61,14 @@ struct GTY (()) machine_function
   int local_vars_size;
 };
 
+/* WebAssembly stack: linear memory stack managed via global __stack_pointer.
+   Prologue subtracts frame size and stores the new sp in a local (frame pointer).
+   Epilogue adds frame size back and sets __stack_pointer.  */
+
+#define WASM_STACK_ALIGN 16
+/* TODO: Make configurable (e.g. -mstack-size) or derive from linear memory.  */
+#define WASM_STACK_POINTER_INIT 1048576
+
 /* Compute the offset between two eliminable registers.  */
 
 HOST_WIDE_INT
@@ -68,9 +77,35 @@ wasm_initial_elimination_offset (int from, int to)
   if (from == ARG_POINTER_REGNUM && to == FRAME_POINTER_REGNUM)
     return 0;
   if (from == STACK_POINTER_REGNUM && to == FRAME_POINTER_REGNUM)
-    return get_frame_size ();
+    /* TODO: Polynomial frame size may need different handling.  */
+    return constant_lower_bound (get_frame_size ());
 
   gcc_unreachable ();
+}
+
+/* Return the number of parameters of function type FNTYPE.  */
+
+static int
+wasm_num_params (tree fntype)
+{
+  tree arg_types = TYPE_ARG_TYPES (fntype);
+  int n = 0;
+  for (tree a = arg_types; a && TREE_VALUE (a) != void_type_node;
+       a = TREE_CHAIN (a))
+    n++;
+  return n;
+}
+
+/* Return the frame size to use in prologue/epilogue (aligned, at least 16).  */
+
+static HOST_WIDE_INT
+wasm_frame_size (void)
+{
+  HOST_WIDE_INT raw = constant_lower_bound (get_frame_size ());
+  if (raw <= 0)
+    return 0;
+  HOST_WIDE_INT size = (raw + WASM_STACK_ALIGN - 1) & ~(WASM_STACK_ALIGN - 1);
+  return size < WASM_STACK_ALIGN ? WASM_STACK_ALIGN : size;
 }
 
 /* Implement TARGET_OPTION_OVERRIDE.  */
@@ -83,19 +118,29 @@ wasm_option_override (void)
 
 static void
 wasm_compute_frame_layout (void)
-{}
+{
+  /* TODO: Consider setting or aligning frame size when frame_pointer_needed
+     so that get_frame_size () is non-zero whenever we need a frame.  */
+}
 
 /* Emit function prologue.  */
 
 void
 wasm_expand_prologue (void)
-{}
+{
+  /* FIXME: Prologue is emitted only from TARGET_ASM_FUNCTION_PROLOGUE.
+     Ensure this no-op is correct for passes that expect prologue RTL
+     (e.g. shrink-wrapping, stack clash).  */
+}
 
 /* Emit function epilogue.  */
 
 void
 wasm_expand_epilogue (void)
-{}
+{
+  /* FIXME: Epilogue is emitted only from TARGET_ASM_FUNCTION_EPILOGUE.
+     Ensure this no-op is correct for passes that expect epilogue RTL.  */
+}
 
 /* Return the WAT type string for a tree type (param/result).  */
 
@@ -140,6 +185,11 @@ wasm_declare_function_name (FILE *file, const char *name, tree decl)
     }
   if (ret_str)
     fprintf (file, " (result %s)", ret_str);
+  /* TODO: Assumes cfun corresponds to decl when calling wasm_frame_size ().  */
+  if (wasm_frame_size () > 0)
+    /* FIXME: Only one (local i32) for the frame pointer; additional locals
+       may be required for other vregs used in the function body.  */
+    fprintf (file, " (local i32)");
   fprintf (file, "\n  ");
 }
 
@@ -195,6 +245,9 @@ static void
 wasm_file_start (void)
 {
   fprintf (asm_out_file, "(module\n");
+  fprintf (asm_out_file,
+	   "  (global $__stack_pointer (mut i32) (i32.const %d))\n",
+	   WASM_STACK_POINTER_INIT);
 }
 
 /* Implement TARGET_ASM_FILE_END.  Emit WAT module end.  */
@@ -206,20 +259,47 @@ wasm_file_end (void)
   fprintf (asm_out_file, ")\n");
 }
 
-/* Implement TARGET_ASM_FUNCTION_PROLOGUE.  Nothing for WAT (func header is in
- * declare_function_name).  */
+/* Implement TARGET_ASM_FUNCTION_PROLOGUE.  Emit __stack_pointer update and
+   set the frame-pointer local.  */
 
 static void
-wasm_asm_function_prologue (FILE *file ATTRIBUTE_UNUSED)
-{}
+wasm_asm_function_prologue (FILE *file)
+{
+  HOST_WIDE_INT frame_size = wasm_frame_size ();
+  if (frame_size == 0)
+    return;
+  /* FIXME: current_function_decl may be null in some contexts; guard if needed.  */
+  tree fntype = TREE_TYPE (current_function_decl);
+  int fp_local = wasm_num_params (fntype);
 
-/* Implement TARGET_ASM_FUNCTION_EPILOGUE.  In WAT, (result T) requires the
-   last instruction to leave a value on the stack.  Emit (local.get N) for
-   the return-value register, then close the (func ...).  */
+  /* sp = __stack_pointer - frame_size; __stack_pointer = sp;  */
+  fprintf (file, "  (global.get $__stack_pointer)\n");
+  fprintf (file, "  (i32.const " HOST_WIDE_INT_PRINT_DEC ")\n", frame_size);
+  fprintf (file, "  (i32.sub)\n");
+  fprintf (file, "  (local.set %d)\n", fp_local);
+  fprintf (file, "  (local.get %d)\n", fp_local);
+  fprintf (file, "  (global.set $__stack_pointer)\n");
+}
+
+/* Implement TARGET_ASM_FUNCTION_EPILOGUE.  Restore __stack_pointer, then
+   for (result T) emit (local.get N) so the last instruction leaves the
+   return value on the stack, then close the (func ...).  */
 
 static void
 wasm_asm_function_epilogue (FILE *file)
 {
+  HOST_WIDE_INT frame_size = wasm_frame_size ();
+  if (frame_size > 0)
+    {
+      tree fntype = TREE_TYPE (current_function_decl);
+      int fp_local = wasm_num_params (fntype);
+      fprintf (file, "  (local.get %d)\n", fp_local);
+      fprintf (file, "  (i32.const " HOST_WIDE_INT_PRINT_DEC ")\n",
+	       frame_size);
+      fprintf (file, "  (i32.add)\n");
+      fprintf (file, "  (global.set $__stack_pointer)\n");
+    }
+
   if (current_function_decl)
     {
       tree fntype = TREE_TYPE (current_function_decl);
@@ -229,6 +309,8 @@ wasm_asm_function_epilogue (FILE *file)
 	  machine_mode mode = TYPE_MODE (ret_type);
 	  unsigned int regno
 	    = SCALAR_FLOAT_MODE_P (mode) ? WASM_FREG0 : WASM_VREG0;
+	  /* FIXME: Return value uses regno as WAT local index; with multiple
+	     params this is local 0 or 16 which may overlap a param.  */
 	  fprintf (file, "  (local.get %u)\n", regno);
 	}
     }
@@ -338,6 +420,19 @@ wasm_legitimate_address_p (machine_mode mode ATTRIBUTE_UNUSED, rtx x,
   return false;
 }
 
+/* Return the WAT local index for REGNO.  The frame pointer (WASM_FP) is
+   assigned to the first local after params (i.e. nparams).  */
+
+static int
+wasm_regno_to_local (unsigned int regno)
+{
+  if (regno == WASM_FP && current_function_decl)
+    return wasm_num_params (TREE_TYPE (current_function_decl));
+  /* TODO: WASM_AP (33) and WASM_SP (34) are not mapped; they are eliminable
+     but if they appear in asm output the local index would be wrong.  */
+  return regno;
+}
+
 /* Print an operand to the assembler.  For WAT we output local index for REG. */
 
 /* WAT comparison opcode suffix for i32 (e.g. eq, ne, lt_s).  */
@@ -384,7 +479,7 @@ wasm_print_operand (FILE *file, rtx x, int code)
   switch (GET_CODE (x))
     {
     case REG:
-      fprintf (file, "%d", REGNO (x));
+      fprintf (file, "%d", wasm_regno_to_local (REGNO (x)));
       break;
     case MEM:
       wasm_print_operand_address (file, XEXP (x, 0));
@@ -406,14 +501,15 @@ wasm_print_operand_address (FILE *file, rtx addr)
   switch (GET_CODE (addr))
     {
     case REG:
-      fprintf (file, "(local.get %d)", REGNO (addr));
+      fprintf (file, "(local.get %d)", wasm_regno_to_local (REGNO (addr)));
       break;
     case PLUS:
       if (CONST_INT_P (XEXP (addr, 1)))
 	fprintf (file,
 		 "(i32.add (local.get %d) (i32.const " HOST_WIDE_INT_PRINT_DEC
 		 "))",
-		 REGNO (XEXP (addr, 0)), INTVAL (XEXP (addr, 1)));
+		 wasm_regno_to_local (REGNO (XEXP (addr, 0))),
+		 INTVAL (XEXP (addr, 1)));
       break;
     default:
       output_addr_const (file, addr);
