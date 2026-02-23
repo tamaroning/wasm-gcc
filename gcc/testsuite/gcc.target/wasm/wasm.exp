@@ -72,10 +72,9 @@ foreach run_spec $wasm_run_tests {
 	unsupported "$base.c execution test (wasmtime not found)"
 	continue
     }
-    # Run: wasmtime add.s --invoke add 3 5 (exec needs separate args, not one string)
-    set run_cmd "wasmtime $asm --invoke $func $args"
+    set run_cmd "wasmtime --invoke=$func $asm $args"
     verbose "Running: $run_cmd" 2
-    catch { exec wasmtime $asm --invoke $func {*}[split $args] } run_output
+    catch { exec wasmtime --invoke $func $asm {*}[split $args] } run_output
     set run_output [string trim $run_output]
     if { [string first $expected $run_output] >= 0 } then {
 	pass "$base.c execution test (wasmtime --invoke $func $args)"
