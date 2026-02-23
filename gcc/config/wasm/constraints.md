@@ -24,3 +24,7 @@
   "A 32-bit signed immediate."
   (and (match_code "const_int")
        (match_test "IN_RANGE (ival, -2147483648, 2147483647)")))
+
+(define_memory_constraint "W"
+  "A global variable reference (symbol_ref) for (global.get/global.set)."
+  (match_operand 0 "wasm_global_mem_operand"))

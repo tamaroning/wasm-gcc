@@ -41,6 +41,7 @@ dg-runtest [lsort [glob -nocomplain $srcdir/$subdir/*.\[cS\]]] \
 # List of { source_basename function args expected_stdout }.
 set wasm_run_tests {
     { "run-add-1" "add" "3 5" "8" }
+    { "run-globals-1" "read_global" "" "42" }
 }
 foreach run_spec $wasm_run_tests {
     set base [lindex $run_spec 0]

@@ -266,7 +266,7 @@ get_unnamed_section (unsigned int flags, void (*callback) (const char *),
 
 /* Return a SECTION_NOSWITCH section with the given fields.  */
 
-static section *
+section *
 get_noswitch_section (unsigned int flags, noswitch_section_callback callback)
 {
   section *sect;

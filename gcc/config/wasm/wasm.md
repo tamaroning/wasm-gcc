@@ -70,15 +70,17 @@
   "")
 
 (define_insn "*movsi"
-  [(set (match_operand:SI 0 "nonimmediate_operand" "=r,r,r,m")
-	(match_operand:SI 1 "general_operand"       "r,i,m,r"))]
+  [(set (match_operand:SI 0 "nonimmediate_operand" "=r,r,r,r,m,W")
+	(match_operand:SI 1 "general_operand"       "r,i,W,m,r,r"))]
   ""
   "@
    (local.set %0 (local.get %1))
    (local.set %0 (i32.const %1))
+   (local.set %0 %G1)
    (local.set %0 (i32.load %1))
-   (i32.store %0 (local.get %1))"
-  [(set_attr "type" "move,move,load,store")])
+   (i32.store %0 (local.get %1))
+   (global.set %S0 (local.get %1))"
+  [(set_attr "type" "move,move,load,load,store,store")])
 
 (define_expand "movdi"
   [(set (match_operand:DI 0 "nonimmediate_operand")
@@ -87,15 +89,17 @@
   "")
 
 (define_insn "*movdi"
-  [(set (match_operand:DI 0 "nonimmediate_operand" "=r,r,r,m")
-	(match_operand:DI 1 "general_operand"       "r,i,m,r"))]
+  [(set (match_operand:DI 0 "nonimmediate_operand" "=r,r,r,r,m,W")
+	(match_operand:DI 1 "general_operand"       "r,i,W,m,r,r"))]
   ""
   "@
    (local.set %0 (local.get %1))
    (local.set %0 (i64.const %1))
+   (local.set %0 %G1)
    (local.set %0 (i64.load %1))
-   (i64.store %0 (local.get %1))"
-  [(set_attr "type" "move,move,load,store")])
+   (i64.store %0 (local.get %1))
+   (global.set %S0 (local.get %1))"
+  [(set_attr "type" "move,move,load,load,store,store")])
 
 (define_expand "movsf"
   [(set (match_operand:SF 0 "nonimmediate_operand")
@@ -104,15 +108,17 @@
   "")
 
 (define_insn "*movsf"
-  [(set (match_operand:SF 0 "nonimmediate_operand" "=f,f,f,m")
-	(match_operand:SF 1 "general_operand"       "f,F,m,f"))]
+  [(set (match_operand:SF 0 "nonimmediate_operand" "=f,f,f,f,m,W")
+	(match_operand:SF 1 "general_operand"       "f,F,W,m,f,f"))]
   ""
   "@
    (local.set %0 (local.get %1))
    (local.set %0 (f32.const %1))
+   (local.set %0 %G1)
    (local.set %0 (f32.load %1))
-   (f32.store %0 (local.get %1))"
-  [(set_attr "type" "move,move,load,store")])
+   (f32.store %0 (local.get %1))
+   (global.set %S0 (local.get %1))"
+  [(set_attr "type" "move,move,load,load,store,store")])
 
 (define_expand "movdf"
   [(set (match_operand:DF 0 "nonimmediate_operand")
@@ -121,15 +127,17 @@
   "")
 
 (define_insn "*movdf"
-  [(set (match_operand:DF 0 "nonimmediate_operand" "=f,f,f,m")
-	(match_operand:DF 1 "general_operand"       "f,F,m,f"))]
+  [(set (match_operand:DF 0 "nonimmediate_operand" "=f,f,f,f,m,W")
+	(match_operand:DF 1 "general_operand"       "f,F,W,m,f,f"))]
   ""
   "@
    (local.set %0 (local.get %1))
    (local.set %0 (f64.const %1))
+   (local.set %0 %G1)
    (local.set %0 (f64.load %1))
-   (f64.store %0 (local.get %1))"
-  [(set_attr "type" "move,move,load,store")])
+   (f64.store %0 (local.get %1))
+   (global.set %S0 (local.get %1))"
+  [(set_attr "type" "move,move,load,load,store,store")])
 
 ;;;; Arithmetic (i32)
 

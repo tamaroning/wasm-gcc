@@ -34,6 +34,7 @@
 #include "attribs.h"
 #include "varasm.h"
 #include "stor-layout.h"
+#include "real.h"
 #include "calls.h"
 #include "function.h"
 #include "poly-int.h"
@@ -106,6 +107,124 @@ wasm_frame_size (void)
     return 0;
   HOST_WIDE_INT size = (raw + WASM_STACK_ALIGN - 1) & ~(WASM_STACK_ALIGN - 1);
   return size < WASM_STACK_ALIGN ? WASM_STACK_ALIGN : size;
+}
+
+/* Return the WAT local index for the frame pointer.  Locals are declared
+   in order: optional return-value slot (when nparams==0 and returns non-void),
+   then optional frame pointer (i32).  So FP is at nparams + (return slot).  */
+
+static int
+wasm_fp_local_index (tree fntype)
+{
+  int n = wasm_num_params (fntype);
+  tree ret = TREE_TYPE (fntype);
+  bool ret_slot = (ret && TREE_CODE (ret) != VOID_TYPE && n == 0);
+  return n + (ret_slot ? 1 : 0);
+}
+
+/* Forward declaration for wasm_emit_global.  */
+static const char *wasm_type_string (tree type);
+
+/* Section for scalar globals emitted as (global $name ...).  */
+static section *wasm_global_section;
+
+/* Callback for wasm_global_section: emit (global $name (mut type) (init)).  */
+
+static bool
+wasm_emit_global (tree decl, const char *name,
+		  unsigned HOST_WIDE_INT size ATTRIBUTE_UNUSED,
+		  unsigned HOST_WIDE_INT rounded ATTRIBUTE_UNUSED)
+{
+  tree type = TREE_TYPE (decl);
+  machine_mode mode = TYPE_MODE (type);
+  const char *wat_type = wasm_type_string (type);
+  if (!wat_type)
+    return false;
+
+  tree init = DECL_INITIAL (decl);
+  bool mut = true;
+
+  fprintf (asm_out_file, "  (global $%s (mut %s) ", name, wat_type);
+  if (init && TREE_CODE (init) == INTEGER_CST)
+    {
+      if (mode == E_SImode)
+	fprintf (asm_out_file, "(i32.const " HOST_WIDE_INT_PRINT_DEC "))\n",
+		 tree_to_shwi (init));
+      else if (mode == E_DImode)
+	fprintf (asm_out_file, "(i64.const " HOST_WIDE_INT_PRINT_DEC "))\n",
+		 tree_to_shwi (init));
+      else
+	return false;
+    }
+  else if (init && TREE_CODE (init) == REAL_CST)
+    {
+      /* REAL_CST は TREE_REAL_CST_PTR から直接取り出す.  */
+      const REAL_VALUE_TYPE *rp = TREE_REAL_CST_PTR (init);
+      REAL_VALUE_TYPE r = *rp;
+      char buf[64];
+      if (mode == E_SFmode)
+	{
+	  real_to_decimal (buf, &r, sizeof (buf), 0, 1);
+	  fprintf (asm_out_file, "(f32.const %s))\n", buf);
+	}
+      else if (mode == E_DFmode)
+	{
+	  real_to_decimal (buf, &r, sizeof (buf), 0, 1);
+	  fprintf (asm_out_file, "(f64.const %s))\n", buf);
+	}
+      else
+	return false;
+    }
+  else
+    {
+      if (mode == E_SImode)
+	fprintf (asm_out_file, "(i32.const 0))\n");
+      else if (mode == E_DImode)
+	fprintf (asm_out_file, "(i64.const 0))\n");
+      else if (mode == E_SFmode)
+	fprintf (asm_out_file, "(f32.const 0))\n");
+      else if (mode == E_DFmode)
+	fprintf (asm_out_file, "(f64.const 0))\n");
+      else
+	return false;
+    }
+  return true;
+}
+
+/* Return true if DECL is a simple scalar global we can emit as (global ...).  */
+
+static bool
+wasm_global_scalar_p (tree decl)
+{
+  if (!VAR_P (decl) || DECL_IN_CONSTANT_POOL (decl))
+    return false;
+  tree type = TREE_TYPE (decl);
+  if (TREE_CODE (type) == ARRAY_TYPE || AGGREGATE_TYPE_P (type))
+    return false;
+  unsigned HOST_WIDE_INT size = tree_to_uhwi (DECL_SIZE_UNIT (decl));
+  if (size != 4 && size != 8)
+    return false;
+  machine_mode mode = TYPE_MODE (type);
+  if (mode != E_SImode && mode != E_DImode
+      && mode != E_SFmode && mode != E_DFmode)
+    return false;
+  return true;
+}
+
+/* Implement TARGET_ASM_SELECT_SECTION.  Put scalar globals in wasm_global_section
+   so they are emitted as (global $name ...) instead of linear memory.  */
+
+static section *
+wasm_select_section (tree decl, int reloc ATTRIBUTE_UNUSED,
+		     unsigned HOST_WIDE_INT align ATTRIBUTE_UNUSED)
+{
+  if (wasm_global_scalar_p (decl))
+    {
+      if (!wasm_global_section)
+	wasm_global_section = get_noswitch_section (SECTION_WRITE, wasm_emit_global);
+      return wasm_global_section;
+    }
+  return default_select_section (decl, reloc, align);
 }
 
 /* Implement TARGET_OPTION_OVERRIDE.  */
@@ -187,11 +306,15 @@ wasm_declare_function_name (FILE *file, const char *name, tree decl)
     }
   if (ret_str)
     fprintf (file, " (result %s)", ret_str);
-  /* TODO: Assumes cfun corresponds to decl when calling wasm_frame_size ().  */
-  if (wasm_frame_size () > 0)
-    /* FIXME: Only one (local i32) for the frame pointer; additional locals
-       may be required for other vregs used in the function body.  */
-    fprintf (file, " (local i32)");
+  /* Locals: return-value slot (when nparams==0 so VREG0/FREG0 use local 0),
+     then frame pointer (i32) when frame is used.  */
+  {
+    int nparams = wasm_num_params (fntype);
+    if (ret_str && nparams == 0)
+      fprintf (file, " (local %s)", ret_str);
+    if (wasm_frame_size () > 0)
+      fprintf (file, " (local i32)");
+  }
   fprintf (file, "\n  ");
 }
 
@@ -274,7 +397,7 @@ wasm_asm_function_prologue (FILE *file)
     return;
   /* FIXME: current_function_decl may be null in some contexts; guard if needed.  */
   tree fntype = TREE_TYPE (current_function_decl);
-  int fp_local = wasm_num_params (fntype);
+  int fp_local = wasm_fp_local_index (fntype);
 
   /* sp = __stack_pointer - frame_size; __stack_pointer = sp;  */
   fprintf (file, "  (global.get $__stack_pointer)\n");
@@ -296,7 +419,7 @@ wasm_asm_function_epilogue (FILE *file)
   if (frame_size > 0)
     {
       tree fntype = TREE_TYPE (current_function_decl);
-      int fp_local = wasm_num_params (fntype);
+      int fp_local = wasm_fp_local_index (fntype);
       fprintf (file, "  (local.get %d)\n", fp_local);
       fprintf (file, "  (i32.const " HOST_WIDE_INT_PRINT_DEC ")\n",
 	       frame_size);
@@ -421,6 +544,10 @@ wasm_legitimate_address_p (machine_mode mode ATTRIBUTE_UNUSED, rtx x,
       return true;
     }
 
+  /* Allow (mem (symbol_ref)) for globals emitted as (global $name ...).  */
+  if (SYMBOL_REF_P (x))
+    return true;
+
   return false;
 }
 
@@ -458,7 +585,7 @@ wasm_regno_to_local (unsigned int regno)
     return regno;
   tree fntype = TREE_TYPE (current_function_decl);
   if (regno == WASM_FP)
-    return wasm_num_params (fntype);
+    return wasm_fp_local_index (fntype);
   if (regno >= WASM_FREG0 && regno <= WASM_FREG15)
     return wasm_freg_to_local (fntype, regno - WASM_FREG0);
   /* TODO: WASM_AP (33) and WASM_SP (34) are not mapped; they are eliminable
@@ -506,6 +633,20 @@ wasm_print_operand (FILE *file, rtx x, int code)
   if (code == 'c' && x && COMPARISON_P (x))
     {
       fprintf (file, "%s", wasm_cmp_opcode (GET_CODE (x)));
+      return;
+    }
+
+  /* %G: (global.get $name) for load from global.  */
+  if (code == 'G' && MEM_P (x) && SYMBOL_REF_P (XEXP (x, 0)))
+    {
+      fprintf (file, "(global.get $%s)", XSTR (XEXP (x, 0), 0));
+      return;
+    }
+
+  /* %S: $name for (global.set $name ...).  */
+  if (code == 'S' && MEM_P (x) && SYMBOL_REF_P (XEXP (x, 0)))
+    {
+      fprintf (file, "$%s", XSTR (XEXP (x, 0), 0));
       return;
     }
 
@@ -618,6 +759,9 @@ wasm_function_value_regno_p (const unsigned int regno)
 
 #undef TARGET_ASM_FUNCTION_EPILOGUE
 #define TARGET_ASM_FUNCTION_EPILOGUE wasm_asm_function_epilogue
+
+#undef TARGET_ASM_SELECT_SECTION
+#define TARGET_ASM_SELECT_SECTION wasm_select_section
 
 #undef TARGET_ASM_GLOBALIZE_LABEL
 #define TARGET_ASM_GLOBALIZE_LABEL wasm_globalize_label

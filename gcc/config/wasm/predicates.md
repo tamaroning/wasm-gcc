@@ -23,3 +23,8 @@
 
 (define_predicate "call_operand"
   (match_code "reg,symbol_ref,const_int,const"))
+
+(define_predicate "wasm_global_mem_operand"
+  (and (match_operand 0 "memory_operand")
+       (match_code "mem")
+       (match_test "SYMBOL_REF_P (XEXP (op, 0))")))

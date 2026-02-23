@@ -547,6 +547,7 @@ extern GTY(()) bool in_cold_section_p;
 
 extern section *get_unnamed_section (unsigned int, void (*) (const char *),
 				     const char *);
+extern section *get_noswitch_section (unsigned int, noswitch_section_callback);
 extern section *get_section (const char *, unsigned int, tree,
 			     bool not_existing = false);
 extern section *get_named_section (tree, const char *, int);
