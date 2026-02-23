@@ -67,7 +67,7 @@ struct GTY (()) machine_function
 
 #define WASM_STACK_ALIGN 16
 /* TODO: Make configurable (e.g. -mstack-size) or derive from linear memory.  */
-#define WASM_STACK_POINTER_INIT 1048576
+#define WASM_STACK_POINTER_INIT 0x10000
 
 /* Compute the offset between two eliminable registers.  */
 
@@ -175,7 +175,9 @@ wasm_declare_function_name (FILE *file, const char *name, tree decl)
   tree arg_types = TYPE_ARG_TYPES (fntype);
   const char *ret_str = wasm_type_string (ret_type);
 
-  fprintf (file, "(func $%s", name);
+  /* Export so that wasmtime --invoke can call the function by name.  */
+  // TODO: export should be configurable
+  fprintf (file, "(func $%s (export \"%s\")", name, name);
   for (tree a = arg_types; a && TREE_VALUE (a) != void_type_node;
        a = TREE_CHAIN (a))
     {
@@ -248,6 +250,8 @@ wasm_file_start (void)
   fprintf (asm_out_file,
 	   "  (global $__stack_pointer (mut i32) (i32.const %d))\n",
 	   WASM_STACK_POINTER_INIT);
+  /* At least one memory is required for i32.load/i32.store (stack in linear memory).  */
+  fprintf (asm_out_file, "  (memory 2)\n");
 }
 
 /* Implement TARGET_ASM_FILE_END.  Emit WAT module end.  */
