@@ -69,6 +69,8 @@ struct GTY (()) machine_function
 #define WASM_STACK_ALIGN 16
 /* TODO: Make configurable (e.g. -mstack-size) or derive from linear memory.  */
 #define WASM_STACK_POINTER_INIT 0x10000
+#define WASM_STACK_POINTER_NAME "__stack_pointer"
+#define WASM_INITIAL_MEMORY_PAGES 2
 
 /* Compute the offset between two eliminable registers.  */
 
@@ -371,10 +373,10 @@ wasm_file_start (void)
 {
   fprintf (asm_out_file, "(module\n");
   fprintf (asm_out_file,
-	   "  (global $__stack_pointer (mut i32) (i32.const %d))\n",
-	   WASM_STACK_POINTER_INIT);
+	   "  (global $%s (mut i32) (i32.const %d))\n",
+	   WASM_STACK_POINTER_NAME, WASM_STACK_POINTER_INIT);
   /* At least one memory is required for i32.load/i32.store (stack in linear memory).  */
-  fprintf (asm_out_file, "  (memory 2)\n");
+  fprintf (asm_out_file, "  (memory %d)\n", WASM_INITIAL_MEMORY_PAGES);
 }
 
 /* Implement TARGET_ASM_FILE_END.  Emit WAT module end.  */
@@ -400,12 +402,12 @@ wasm_asm_function_prologue (FILE *file)
   int fp_local = wasm_fp_local_index (fntype);
 
   /* sp = __stack_pointer - frame_size; __stack_pointer = sp;  */
-  fprintf (file, "  (global.get $__stack_pointer)\n");
+  fprintf (file, "  (global.get $%s)\n", WASM_STACK_POINTER_NAME);
   fprintf (file, "  (i32.const " HOST_WIDE_INT_PRINT_DEC ")\n", frame_size);
   fprintf (file, "  (i32.sub)\n");
   fprintf (file, "  (local.set %d)\n", fp_local);
   fprintf (file, "  (local.get %d)\n", fp_local);
-  fprintf (file, "  (global.set $__stack_pointer)\n");
+  fprintf (file, "  (global.set $%s)\n", WASM_STACK_POINTER_NAME);
 }
 
 /* Implement TARGET_ASM_FUNCTION_EPILOGUE.  Restore __stack_pointer, then
@@ -424,7 +426,7 @@ wasm_asm_function_epilogue (FILE *file)
       fprintf (file, "  (i32.const " HOST_WIDE_INT_PRINT_DEC ")\n",
 	       frame_size);
       fprintf (file, "  (i32.add)\n");
-      fprintf (file, "  (global.set $__stack_pointer)\n");
+      fprintf (file, "  (global.set $%s)\n", WASM_STACK_POINTER_NAME);
     }
 
   if (current_function_decl)
