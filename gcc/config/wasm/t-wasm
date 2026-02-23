@@ -1,0 +1,5 @@
+# Makefile fragment for WebAssembly target.
+
+wasm-c.o: $(srcdir)/config/wasm/wasm-c.cc
+	$(COMPILE) $<
+	$(POSTCOMPILE)

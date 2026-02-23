@@ -1,0 +1,503 @@
+/* Subroutines used for code generation for WebAssembly.
+   Copyright (C) 2025 Free Software Foundation, Inc.
+
+   This file is part of GCC.
+
+   GCC is free software; you can redistribute it and/or modify
+   it under the terms of the GNU General Public License as published by
+   the Free Software Foundation; either version 3, or (at your option)
+   any later version.
+
+   GCC is distributed in the hope that it will be useful,
+   but WITHOUT ANY WARRANTY; without even the implied warranty of
+   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+   GNU General Public License for more details.
+
+   You should have received a copy of the GNU General Public License
+   along with GCC; see the file COPYING3.  If not see
+   <http://www.gnu.org/licenses/>.  */
+
+#define IN_TARGET_CODE 1
+
+#include "config.h"
+#include "system.h"
+#include "coretypes.h"
+#include "tm.h"
+#include "rtl.h"
+#include "regs.h"
+#include "insn-config.h"
+#include "insn-attr.h"
+#include "recog.h"
+#include "output.h"
+#include "tree.h"
+#include "stringpool.h"
+#include "attribs.h"
+#include "varasm.h"
+#include "stor-layout.h"
+#include "calls.h"
+#include "function.h"
+#include "explow.h"
+#include "memmodel.h"
+#include "emit-rtl.h"
+#include "reload.h"
+#include "tm_p.h"
+#include "target.h"
+#include "target-def.h"
+#include "basic-block.h"
+#include "expr.h"
+#include "optabs.h"
+#include "bitmap.h"
+#include "df.h"
+#include "diagnostic.h"
+#include "builtins.h"
+#include "predict.h"
+#include "langhooks.h"
+#include "version.h"
+
+/* Per-function machine data.  */
+struct GTY (()) machine_function
+{
+  int local_vars_size;
+};
+
+/* Compute the offset between two eliminable registers.  */
+
+HOST_WIDE_INT
+wasm_initial_elimination_offset (int from, int to)
+{
+  if (from == ARG_POINTER_REGNUM && to == FRAME_POINTER_REGNUM)
+    return 0;
+  if (from == STACK_POINTER_REGNUM && to == FRAME_POINTER_REGNUM)
+    return get_frame_size ();
+
+  gcc_unreachable ();
+}
+
+/* Implement TARGET_OPTION_OVERRIDE.  */
+
+static void
+wasm_option_override (void)
+{}
+
+/* Implement TARGET_COMPUTE_FRAME_LAYOUT.  */
+
+static void
+wasm_compute_frame_layout (void)
+{}
+
+/* Emit function prologue.  */
+
+void
+wasm_expand_prologue (void)
+{}
+
+/* Emit function epilogue.  */
+
+void
+wasm_expand_epilogue (void)
+{}
+
+/* Return the WAT type string for a tree type (param/result).  */
+
+static const char *
+wasm_type_string (tree type)
+{
+  if (type == void_type_node)
+    return NULL;
+  machine_mode mode = TYPE_MODE (type);
+  switch (mode)
+    {
+    case E_SImode:
+      return "i32";
+    case E_DImode:
+      return "i64";
+    case E_SFmode:
+      return "f32";
+    case E_DFmode:
+      return "f64";
+    default:
+      return "i32";
+    }
+}
+
+/* Output WAT (func $name (param ...) (result ...) for the current function.  */
+
+void
+wasm_declare_function_name (FILE *file, const char *name, tree decl)
+{
+  tree fntype = TREE_TYPE (decl);
+  tree ret_type = TREE_TYPE (fntype);
+  tree arg_types = TYPE_ARG_TYPES (fntype);
+  const char *ret_str = wasm_type_string (ret_type);
+
+  fprintf (file, "(func $%s", name);
+  for (tree a = arg_types; a && TREE_VALUE (a) != void_type_node;
+       a = TREE_CHAIN (a))
+    {
+      const char *p = wasm_type_string (TREE_VALUE (a));
+      if (p)
+	fprintf (file, " (param %s)", p);
+    }
+  if (ret_str)
+    fprintf (file, " (result %s)", ret_str);
+  fprintf (file, "\n  ");
+}
+
+/* Emit WAT @producers and @custom "target_features" sections.
+   See wasm.md for the format.  */
+
+static void
+wasm_emit_producers_and_features (void)
+{
+  const char *lang = lang_hooks.name ? lang_hooks.name : "C";
+  fprintf (asm_out_file, "  (@producers\n");
+  fprintf (asm_out_file, "    (language \"%s\" \"\")\n", lang);
+  fprintf (asm_out_file, "    (processed-by \"GCC\" \"%s\")\n",
+	   version_string);
+  fprintf (asm_out_file, "  )\n");
+
+  /* target_features payload: 0x2B (+) or 0x2D (-) then UTF-8 name per feature.
+     Emit as WAT $hex.  */
+  static const struct
+  {
+    bool enabled;
+    const char *name;
+  } features[] = {
+    { TARGET_BULK_MEMORY, "bulk-memory" },
+    { TARGET_MULTIVALUE, "multivalue" },
+    { TARGET_MUTABLE_GLOBALS, "mutable-globals" },
+    { TARGET_SIGN_EXT, "sign-ext" },
+    { TARGET_SIMD128, "simd128" },
+  };
+  unsigned char buf[256];
+  size_t n = 0;
+  for (size_t i = 0; i < sizeof (features) / sizeof (features[0])
+       && n < sizeof (buf) - 32; i++)
+    if (features[i].enabled)
+      {
+	buf[n++] = 0x2B; /* '+' */
+	const char *p = features[i].name;
+	while (*p && n < sizeof (buf) - 1)
+	  buf[n++] = (unsigned char) *p++;
+      }
+  if (n > 0)
+    {
+      fprintf (asm_out_file, "  (@custom \"target_features\" (after code) \"$");
+      for (size_t i = 0; i < n; i++)
+	fprintf (asm_out_file, "%02x", buf[i]);
+      fprintf (asm_out_file, "\")\n");
+    }
+}
+
+/* Implement TARGET_ASM_FILE_START.  Emit WAT module start.  */
+
+static void
+wasm_file_start (void)
+{
+  fprintf (asm_out_file, "(module\n");
+}
+
+/* Implement TARGET_ASM_FILE_END.  Emit WAT module end.  */
+
+static void
+wasm_file_end (void)
+{
+  wasm_emit_producers_and_features ();
+  fprintf (asm_out_file, ")\n");
+}
+
+/* Implement TARGET_ASM_FUNCTION_PROLOGUE.  Nothing for WAT (func header is in
+ * declare_function_name).  */
+
+static void
+wasm_asm_function_prologue (FILE *file ATTRIBUTE_UNUSED)
+{}
+
+/* Implement TARGET_ASM_FUNCTION_EPILOGUE.  In WAT, (result T) requires the
+   last instruction to leave a value on the stack.  Emit (local.get N) for
+   the return-value register, then close the (func ...).  */
+
+static void
+wasm_asm_function_epilogue (FILE *file)
+{
+  if (current_function_decl)
+    {
+      tree fntype = TREE_TYPE (current_function_decl);
+      tree ret_type = TREE_TYPE (fntype);
+      if (ret_type && TREE_CODE (ret_type) != VOID_TYPE)
+	{
+	  machine_mode mode = TYPE_MODE (ret_type);
+	  unsigned int regno
+	    = SCALAR_FLOAT_MODE_P (mode) ? WASM_FREG0 : WASM_VREG0;
+	  fprintf (file, "  (local.get %u)\n", regno);
+	}
+    }
+  fprintf (file, ")\n");
+}
+
+/* WAT: no .global; symbol is in (func $name ...).  */
+
+static void
+wasm_globalize_label (FILE *stream ATTRIBUTE_UNUSED,
+		      const char *name ATTRIBUTE_UNUSED)
+{}
+
+/* WAT: no .ident directive.  */
+
+static void
+wasm_output_ident (const char *name ATTRIBUTE_UNUSED)
+{}
+
+/* Implement TARGET_FUNCTION_VALUE.  */
+
+static rtx
+wasm_function_value (const_tree ret_type,
+		     const_tree fn_decl_or_type ATTRIBUTE_UNUSED,
+		     bool outgoing ATTRIBUTE_UNUSED)
+{
+  machine_mode mode = TYPE_MODE (ret_type);
+  if (SCALAR_FLOAT_MODE_P (mode))
+    return gen_rtx_REG (mode, WASM_FREG0);
+  return gen_rtx_REG (mode, WASM_VREG0);
+}
+
+/* Implement TARGET_FUNCTION_ARG.  */
+
+static rtx
+wasm_function_arg (cumulative_args_t cum_v, const function_arg_info &arg)
+{
+  CUMULATIVE_ARGS *cum = get_cumulative_args (cum_v);
+
+  if (arg.end_marker_p ())
+    return NULL_RTX;
+
+  if (SCALAR_FLOAT_MODE_P (arg.mode))
+    return gen_rtx_REG (arg.mode, WASM_FREG0 + *cum);
+
+  return gen_rtx_REG (arg.mode, WASM_VREG0 + *cum);
+}
+
+/* Implement TARGET_FUNCTION_ARG_ADVANCE.  */
+
+static void
+wasm_function_arg_advance (cumulative_args_t cum_v,
+			   const function_arg_info &arg ATTRIBUTE_UNUSED)
+{
+  CUMULATIVE_ARGS *cum = get_cumulative_args (cum_v);
+  *cum += 1;
+}
+
+/* Implement TARGET_HARD_REGNO_NREGS.  */
+
+static unsigned int
+wasm_hard_regno_nregs (unsigned int regno ATTRIBUTE_UNUSED, machine_mode mode)
+{
+  return CEIL (GET_MODE_SIZE (mode), UNITS_PER_WORD);
+}
+
+/* Implement TARGET_HARD_REGNO_MODE_OK.  */
+
+static bool
+wasm_hard_regno_mode_ok (unsigned int regno, machine_mode mode)
+{
+  if (SCALAR_FLOAT_MODE_P (mode))
+    return (regno >= WASM_FREG0 && regno <= WASM_FREG15);
+
+  return (regno <= WASM_VREG15 || regno == WASM_FP || regno == WASM_AP
+	  || regno == WASM_SP);
+}
+
+/* Implement TARGET_MODES_TIEABLE_P.  */
+
+static bool
+wasm_modes_tieable_p (machine_mode mode1, machine_mode mode2)
+{
+  return (SCALAR_FLOAT_MODE_P (mode1) == SCALAR_FLOAT_MODE_P (mode2));
+}
+
+/* Implement TARGET_LEGITIMATE_ADDRESS_P.  */
+
+static bool
+wasm_legitimate_address_p (machine_mode mode ATTRIBUTE_UNUSED, rtx x,
+			   bool strict, code_helper = ERROR_MARK)
+{
+  if (REG_P (x))
+    {
+      if (strict)
+	return REGNO_OK_FOR_BASE_P (REGNO (x));
+      return true;
+    }
+
+  if (GET_CODE (x) == PLUS && REG_P (XEXP (x, 0)) && CONST_INT_P (XEXP (x, 1)))
+    {
+      if (strict)
+	return REGNO_OK_FOR_BASE_P (REGNO (XEXP (x, 0)));
+      return true;
+    }
+
+  return false;
+}
+
+/* Print an operand to the assembler.  For WAT we output local index for REG. */
+
+/* WAT comparison opcode suffix for i32 (e.g. eq, ne, lt_s).  */
+
+static const char *
+wasm_cmp_opcode (rtx_code code)
+{
+  switch (code)
+    {
+    case EQ:
+      return "eq";
+    case NE:
+      return "ne";
+    case LT:
+      return "lt_s";
+    case LE:
+      return "le_s";
+    case GT:
+      return "gt_s";
+    case GE:
+      return "ge_s";
+    case LTU:
+      return "lt_u";
+    case LEU:
+      return "le_u";
+    case GTU:
+      return "gt_u";
+    case GEU:
+      return "ge_u";
+    default:
+      return "eq";
+    }
+}
+
+void
+wasm_print_operand (FILE *file, rtx x, int code)
+{
+  if (code == 'c' && x && COMPARISON_P (x))
+    {
+      fprintf (file, "%s", wasm_cmp_opcode (GET_CODE (x)));
+      return;
+    }
+
+  switch (GET_CODE (x))
+    {
+    case REG:
+      fprintf (file, "%d", REGNO (x));
+      break;
+    case MEM:
+      wasm_print_operand_address (file, XEXP (x, 0));
+      break;
+    case CONST_INT:
+      fprintf (file, HOST_WIDE_INT_PRINT_DEC, INTVAL (x));
+      break;
+    default:
+      output_addr_const (file, x);
+      break;
+    }
+}
+
+/* Print an operand address to the assembler in WAT form.  */
+
+void
+wasm_print_operand_address (FILE *file, rtx addr)
+{
+  switch (GET_CODE (addr))
+    {
+    case REG:
+      fprintf (file, "(local.get %d)", REGNO (addr));
+      break;
+    case PLUS:
+      if (CONST_INT_P (XEXP (addr, 1)))
+	fprintf (file,
+		 "(i32.add (local.get %d) (i32.const " HOST_WIDE_INT_PRINT_DEC
+		 "))",
+		 REGNO (XEXP (addr, 0)), INTVAL (XEXP (addr, 1)));
+      break;
+    default:
+      output_addr_const (file, addr);
+      break;
+    }
+}
+
+/* Implement TARGET_RTX_COSTS.  */
+
+static bool
+wasm_rtx_costs (rtx x ATTRIBUTE_UNUSED, machine_mode mode ATTRIBUTE_UNUSED,
+		int outer_code ATTRIBUTE_UNUSED, int opno ATTRIBUTE_UNUSED,
+		int *total, bool speed ATTRIBUTE_UNUSED)
+{
+  *total = COSTS_N_INSNS (1);
+  return true;
+}
+
+/* Implement TARGET_FUNCTION_VALUE_REGNO_P.  */
+
+static bool
+wasm_function_value_regno_p (const unsigned int regno)
+{
+  return (regno == WASM_VREG0 || regno == WASM_FREG0);
+}
+
+/* Target hook implementations.  */
+
+#undef TARGET_OPTION_OVERRIDE
+#define TARGET_OPTION_OVERRIDE wasm_option_override
+
+#undef TARGET_COMPUTE_FRAME_LAYOUT
+#define TARGET_COMPUTE_FRAME_LAYOUT wasm_compute_frame_layout
+
+#undef TARGET_FUNCTION_VALUE
+#define TARGET_FUNCTION_VALUE wasm_function_value
+
+#undef TARGET_FUNCTION_ARG
+#define TARGET_FUNCTION_ARG wasm_function_arg
+
+#undef TARGET_FUNCTION_ARG_ADVANCE
+#define TARGET_FUNCTION_ARG_ADVANCE wasm_function_arg_advance
+
+#undef TARGET_HARD_REGNO_NREGS
+#define TARGET_HARD_REGNO_NREGS wasm_hard_regno_nregs
+
+#undef TARGET_HARD_REGNO_MODE_OK
+#define TARGET_HARD_REGNO_MODE_OK wasm_hard_regno_mode_ok
+
+#undef TARGET_MODES_TIEABLE_P
+#define TARGET_MODES_TIEABLE_P wasm_modes_tieable_p
+
+#undef TARGET_LEGITIMATE_ADDRESS_P
+#define TARGET_LEGITIMATE_ADDRESS_P wasm_legitimate_address_p
+
+#undef TARGET_RTX_COSTS
+#define TARGET_RTX_COSTS wasm_rtx_costs
+
+#undef TARGET_FUNCTION_VALUE_REGNO_P
+#define TARGET_FUNCTION_VALUE_REGNO_P wasm_function_value_regno_p
+
+#undef TARGET_DOCUMENTATION_NAME
+#define TARGET_DOCUMENTATION_NAME "WebAssembly"
+
+#undef TARGET_ASM_FILE_START
+#define TARGET_ASM_FILE_START wasm_file_start
+
+#undef TARGET_ASM_FILE_END
+#define TARGET_ASM_FILE_END wasm_file_end
+
+#undef TARGET_ASM_FUNCTION_PROLOGUE
+#define TARGET_ASM_FUNCTION_PROLOGUE wasm_asm_function_prologue
+
+#undef TARGET_ASM_FUNCTION_EPILOGUE
+#define TARGET_ASM_FUNCTION_EPILOGUE wasm_asm_function_epilogue
+
+#undef TARGET_ASM_GLOBALIZE_LABEL
+#define TARGET_ASM_GLOBALIZE_LABEL wasm_globalize_label
+
+#undef TARGET_ASM_OUTPUT_IDENT
+#define TARGET_ASM_OUTPUT_IDENT wasm_output_ident
+
+/* Build the GCC target.  */
+
+struct gcc_target targetm = TARGET_INITIALIZER;
+
+#include "gt-wasm.h"

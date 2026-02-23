@@ -1,0 +1,39 @@
+; Options for the WebAssembly compiler port.
+
+; Copyright (C) 2025 Free Software Foundation, Inc.
+;
+; This file is part of GCC.
+;
+; GCC is free software; you can redistribute it and/or modify it under
+; the terms of the GNU General Public License as published by the Free
+; Software Foundation; either version 3, or (at your option) any later
+; version.
+;
+; GCC is distributed in the hope that it will be useful, but WITHOUT ANY
+; WARRANTY; without even the implied warranty of MERCHANTABILITY or
+; FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+; for more details.
+;
+; You should have received a copy of the GNU General Public License
+; along with GCC; see the file COPYING3.  If not see
+; <http://www.gnu.org/licenses/>.
+
+msimd128
+Target Mask(SIMD128)
+Enable SIMD 128-bit operations.
+
+mmultivalue
+Target Mask(MULTIVALUE)
+Enable multi-value returns.
+
+mmutable-globals
+Target Mask(MUTABLE_GLOBALS)
+Enable mutable globals.
+
+msign-ext
+Target Mask(SIGN_EXT)
+Enable sign-extension operators.
+
+mbulk-memory
+Target Mask(BULK_MEMORY)
+Enable bulk memory operations.

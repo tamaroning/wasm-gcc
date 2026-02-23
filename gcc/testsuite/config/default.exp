@@ -14,4 +14,10 @@
 # along with GCC; see the file COPYING3.  If not see
 # <http://www.gnu.org/licenses/>.
 
+# Add GCC's own board descriptions so that wasm32-unknown-none etc. are found.
+if { ![info exists boards_dir] } {
+    set boards_dir {}
+}
+lappend boards_dir "${srcdir}/config/baseboards"
+
 load_lib "standard.exp"

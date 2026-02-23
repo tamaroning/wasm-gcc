@@ -598,6 +598,11 @@ xtensa*-*-*)
 	extra_options="${extra_options} fused-madd.opt"
 	extra_objs="xtensa-dynconfig.o"
 	;;
+wasm32-*-*)
+	cpu_type=wasm
+	c_target_objs="wasm-c.o"
+	cxx_target_objs="wasm-c.o"
+	;;
 esac
 
 tm_file=${cpu_type}/${cpu_type}.h
@@ -3653,6 +3658,12 @@ m32c-*-elf*)
 	c_target_objs="m32c-pragma.o"
 	cxx_target_objs="m32c-pragma.o"
  	;;
+wasm32-*-*)
+	tm_file="elfos.h newlib-stdint.h ${tm_file}"
+	tmake_file="${tmake_file} wasm/t-wasm"
+	use_collect2=no
+	use_gcc_stdint=wrap
+	;;
 *)
 	echo "*** Configuration ${target} not supported" 1>&2
 	exit 1
